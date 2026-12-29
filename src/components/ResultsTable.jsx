@@ -21,11 +21,11 @@ export default function ResultsTable({ data, query, setQuery, loading }) {
         <h2>Companies</h2>
         <span className="spacer" />
         <div className="btn-row">
+          <a href={api.exportUrl(exportQuery, 'txt')} download>
+            <button type="button" className="primary" disabled={!matched}>Names only (.txt)</button>
+          </a>
           <a href={api.exportUrl(exportQuery, 'csv')} download>
             <button type="button" disabled={!matched}>Download CSV</button>
-          </a>
-          <a href={api.exportUrl(exportQuery, 'txt')} download>
-            <button type="button" disabled={!matched}>Names only (.txt)</button>
           </a>
         </div>
       </header>

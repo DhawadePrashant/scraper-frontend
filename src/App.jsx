@@ -5,24 +5,20 @@ import RunPanel from './components/RunPanel.jsx';
 import StatTiles from './components/StatTiles.jsx';
 import SourceBar from './components/SourceBar.jsx';
 import ResultsTable from './components/ResultsTable.jsx';
-
-const DEFAULT_CONFIG = {
-  sites: [],
-  cities: [],
-  categories: [],
-  include: ['company', 'unknown'],
-  strict: false,
-  pages: 2,
-  concurrency: 3,
-  delay: 1500,
-  limit: '',
-  resume: false
-};
+import {
+  buildScrapePayload,
+  hasStoredConfig,
+  loadStoredConfig,
+  saveStoredConfig,
+  validateConfig
+} from './scrapeConfig.js';
 
 export default function App() {
   const [sites, setSites] = useState([]);
   const [cities, setCities] = useState([]);
-  const [config, setConfig] = useState(DEFAULT_CONFIG);
+  const [config, setConfig] = useState(() => loadStoredConfig());
+  const restoredRef = useRef(hasStoredConfig());
+  const [hydrated, setHydrated] = useState(false);
 
   const [progress, setProgress] = useState(null);
   const [logs, setLogs] = useState([]);
@@ -42,6 +38,13 @@ export default function App() {
   const runningRef = useRef(false);
   useEffect(() => { runningRef.current = running; }, [running]);
 
+  // Wait until the source list has loaded so a first visit does not persist an
+  // empty site selection and then skip the working-source default on reload.
+  useEffect(() => { if (hydrated) saveStoredConfig(config); }, [config, hydrated]);
+
+  // Drop a stale start-scrape validation banner once the user edits settings.
+  useEffect(() => { setError(null); }, [config]);
+
   /* --------------------------- initial load --------------------------- */
   useEffect(() => {
     (async () => {
@@ -49,8 +52,15 @@ export default function App() {
         const [s, c] = await Promise.all([api.sites(), api.cities()]);
         setSites(s.sites);
         setCities(c.cities);
-        // Start with the sources that actually return data.
-        setConfig((cfg) => ({ ...cfg, sites: s.sites.filter((x) => x.status === 'working').map((x) => x.id) }));
+        const known = new Set(s.sites.map((x) => x.id));
+        setConfig((cfg) => {
+          const kept = (cfg.sites || []).filter((id) => known.has(id));
+          // First visit: start with the sources that actually return data.
+          // A saved selection (including a deliberate Clear) is left alone.
+          if (restoredRef.current) return { ...cfg, sites: kept };
+          return { ...cfg, sites: s.sites.filter((x) => x.status === 'working').map((x) => x.id) };
+        });
+        setHydrated(true);
         setOffline(false);
       } catch (e) {
         setOffline(true);
@@ -120,14 +130,15 @@ export default function App() {
   /* ----------------------------- actions ----------------------------- */
   const start = async (overrides = {}) => {
     setError(null);
+    const problems = validateConfig(config);
+    if (problems.length) {
+      setError(problems[0]);
+      return;
+    }
     setBusy(true);
     setLogs([]);
     try {
-      const payload = {
-        ...config,
-        limit: config.limit ? Number(config.limit) : undefined,
-        ...overrides
-      };
+      const payload = buildScrapePayload(config, overrides);
       const res = await api.scrape(payload);
       setProgress(res.progress);
       attachStream();
@@ -207,7 +218,7 @@ export default function App() {
             progress={progress}
           />
 
-          <RunPanel progress={progress} logs={logs} error={error} />
+          <RunPanel progress={progress} logs={logs} error={error} sites={sites} />
 
           {data?.facets?.bySource?.length > 0 && <SourceBar data={data.facets.bySource} />}
 

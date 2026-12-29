@@ -1,4 +1,5 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { LIMITS, bulkNamesPatch, validateConfig } from '../scrapeConfig.js';
 
 const CATEGORY_LABELS = {
   agents: 'Agents',
@@ -16,7 +17,10 @@ const ENTITY_LABELS = {
 
 const YIELD_NOTE = { high: 'high yield', good: 'good yield', moderate: 'moderate yield', low: 'low yield', none: 'no data' };
 
+const METROS = ['Delhi', 'Mumbai', 'Bangalore', 'Pune', 'Hyderabad', 'Chennai'];
+
 export default function ScrapeForm({ sites, cities, config, setConfig, onStart, onStop, onRebuild, running, busy }) {
+  const [cityFilter, setCityFilter] = useState('');
   const set = (patch) => setConfig((c) => ({ ...c, ...patch }));
 
   const toggle = (key, value) => setConfig((c) => {
@@ -31,16 +35,35 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
 
   const blockedPicked = sites.filter((s) => s.status === 'blocked' && config.sites.includes(s.id));
   const workingPicked = sites.filter((s) => s.status === 'working' && config.sites.includes(s.id));
+  const workingIds = sites.filter((s) => s.status === 'working').map((s) => s.id);
 
+  const pagesCap = Math.min(Number(config.pages) || 1, Number(config.maxPagesPerSource) || 1);
   const jobEstimate =
     config.sites.filter((id) => {
       const s = sites.find((x) => x.id === id);
       return s && s.categories.some((c) => !config.categories.length || config.categories.includes(c));
     }).length *
     Math.max(1, config.cities.length || cities.length) *
-    Math.max(1, Number(config.pages) || 1);
+    Math.max(1, pagesCap);
+
+  const avgDelaySec = ((Number(config.minDelayMs) || 0) + (Number(config.maxDelayMs) || 0)) / 2000;
+  const conc = Math.max(1, Number(config.concurrency) || 1);
+  const estimateMin = Math.ceil((jobEstimate * (3.5 + avgDelaySec)) / conc / 60);
 
   const pickGroup = (kind) => set({ sites: sites.filter((s) => s.kind === kind).map((s) => s.id) });
+
+  const visibleCities = useMemo(() => {
+    const q = cityFilter.trim().toLowerCase();
+    if (!q) return cities;
+    return cities.filter((c) => c.name.toLowerCase().includes(q) || c.slug.includes(q));
+  }, [cities, cityFilter]);
+
+  const problems = validateConfig(config).filter((p) => !p.startsWith('Pick at least') && !p.startsWith('Keep at least'));
+
+  const num = (key, raw) => {
+    if (raw === '') return set({ [key]: '' });
+    set({ [key]: Number(raw) });
+  };
 
   return (
     <form className="card" onSubmit={(e) => { e.preventDefault(); onStart(); }}>
@@ -51,7 +74,7 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
         <section>
           <h3 style={{ marginBottom: 8 }}>Sources</h3>
           <div className="btn-row" style={{ marginBottom: 8 }}>
-            <button type="button" onClick={() => set({ sites: sites.filter((s) => s.status === 'working').map((s) => s.id) })}>
+            <button type="button" onClick={() => set({ sites: workingIds })}>
               Working only
             </button>
             <button type="button" onClick={() => pickGroup('portal')}>Portals</button>
@@ -99,13 +122,26 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
             </span>
           </h3>
           <div className="btn-row" style={{ marginBottom: 8 }}>
-            <button type="button" onClick={() => set({ cities: [] })}>All</button>
-            <button type="button" onClick={() => set({ cities: ['Delhi', 'Mumbai', 'Bangalore', 'Pune', 'Hyderabad', 'Chennai'] })}>
+            <button type="button" onClick={() => set({ cities: [] })}>All cities</button>
+            <button type="button" onClick={() => set({ cities: METROS })}>
               Metros
             </button>
+            <button type="button" onClick={() => set({ cities: cities.map((c) => c.name) })}>
+              Select listed
+            </button>
+          </div>
+          <div className="field" style={{ marginTop: 0, marginBottom: 8 }}>
+            <label className="sr-only" htmlFor="city-filter">Filter cities</label>
+            <input
+              id="city-filter"
+              type="search"
+              placeholder="Filter cities…"
+              value={cityFilter}
+              onChange={(e) => setCityFilter(e.target.value)}
+            />
           </div>
           <div className="chips">
-            {cities.map((c) => (
+            {visibleCities.map((c) => (
               <button
                 type="button"
                 key={c.slug}
@@ -117,7 +153,7 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
               </button>
             ))}
           </div>
-          <p className="hint">Nothing selected means every city in the list.</p>
+          <p className="hint">Nothing selected means every city in the list — the usual bulk names run.</p>
         </section>
 
         {/* ---------------- categories ---------------- */}
@@ -172,18 +208,36 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
           <div className="grid-2">
             <div className="field" style={{ marginTop: 0 }}>
               <label htmlFor="pages">Pages per city</label>
-              <input id="pages" type="number" min="1" max="50" value={config.pages}
-                     onChange={(e) => set({ pages: Number(e.target.value) })} />
+              <input id="pages" type="number" min={LIMITS.pages.min} max={LIMITS.pages.max} value={config.pages}
+                     onChange={(e) => num('pages', e.target.value)} />
             </div>
             <div className="field" style={{ marginTop: 0 }}>
-              <label htmlFor="conc">Parallel tabs</label>
-              <input id="conc" type="number" min="1" max="8" value={config.concurrency}
-                     onChange={(e) => set({ concurrency: Number(e.target.value) })} />
+              <label htmlFor="max-pages">Max pages per source</label>
+              <input id="max-pages" type="number" min={LIMITS.maxPagesPerSource.min} max={LIMITS.maxPagesPerSource.max}
+                     value={config.maxPagesPerSource}
+                     onChange={(e) => num('maxPagesPerSource', e.target.value)} />
             </div>
             <div className="field" style={{ marginTop: 0 }}>
-              <label htmlFor="delay">Delay between pages (ms)</label>
-              <input id="delay" type="number" min="0" max="20000" step="100" value={config.delay}
-                     onChange={(e) => set({ delay: Number(e.target.value) })} />
+              <label htmlFor="conc">Concurrency per source</label>
+              <input id="conc" type="number" min={LIMITS.concurrency.min} max={LIMITS.concurrency.max} value={config.concurrency}
+                     onChange={(e) => num('concurrency', e.target.value)} />
+            </div>
+            <div className="field" style={{ marginTop: 0 }}>
+              <label htmlFor="retries">Max retries</label>
+              <input id="retries" type="number" min={LIMITS.maxRetries.min} max={LIMITS.maxRetries.max} value={config.maxRetries}
+                     onChange={(e) => num('maxRetries', e.target.value)} />
+            </div>
+            <div className="field" style={{ marginTop: 0 }}>
+              <label htmlFor="min-delay">Min delay (ms)</label>
+              <input id="min-delay" type="number" min={LIMITS.minDelayMs.min} max={LIMITS.minDelayMs.max} step="100"
+                     value={config.minDelayMs}
+                     onChange={(e) => num('minDelayMs', e.target.value)} />
+            </div>
+            <div className="field" style={{ marginTop: 0 }}>
+              <label htmlFor="max-delay">Max delay (ms)</label>
+              <input id="max-delay" type="number" min={LIMITS.maxDelayMs.min} max={LIMITS.maxDelayMs.max} step="100"
+                     value={config.maxDelayMs}
+                     onChange={(e) => num('maxDelayMs', e.target.value)} />
             </div>
             <div className="field" style={{ marginTop: 0 }}>
               <label htmlFor="limit">Stop after N companies</label>
@@ -199,9 +253,16 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
             </span>
           </label>
           <p className="hint">
+            Lower concurrency and a delay of a few seconds are safer against captchas and rate limits.
+            Defaults are 1 request in flight per source and a 3–6 s random pause.
+          </p>
+          {problems.length > 0 && (
+            <p className="hint field-error">{problems[0]}</p>
+          )}
+          <p className="hint">
             About <strong>{jobEstimate.toLocaleString('en-IN')}</strong> page loads
             {workingPicked.length ? ` across ${workingPicked.length} working source${workingPicked.length > 1 ? 's' : ''}` : ''}
-            {' '}— roughly {Math.ceil((jobEstimate * 3.5) / Math.max(1, config.concurrency) / 60)} min at this concurrency.
+            {' '}— roughly {estimateMin} min at this concurrency and delay.
           </p>
         </section>
 
@@ -217,6 +278,16 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
             )}
           </div>
           <div className="btn-row" style={{ marginTop: 8 }}>
+            <button
+              type="button"
+              onClick={() => set(bulkNamesPatch(workingIds))}
+              disabled={running || busy}
+              style={{ flex: 1 }}
+            >
+              Bulk names preset
+            </button>
+          </div>
+          <div className="btn-row" style={{ marginTop: 8 }}>
             <button type="button" onClick={onRebuild} disabled={running || busy} style={{ flex: 1 }}>
               Re-filter saved data
             </button>
@@ -225,7 +296,9 @@ export default function ScrapeForm({ sites, cities, config, setConfig, onStart, 
             </button>
           </div>
           <p className="hint">
-            <strong>Re-filter</strong> re-applies the keep/strict settings to data already scraped — instant, no network.
+            <strong>Bulk names preset</strong> selects working sources, every city, company names only,
+            and the conservative pace above. After a run, use <strong>Names only (.txt)</strong> to download the list.
+            <strong> Re-filter</strong> re-applies the keep/strict settings to data already scraped — instant, no network.
             <strong> Probe</strong> loads one page per source to see which are reachable today.
           </p>
         </section>
