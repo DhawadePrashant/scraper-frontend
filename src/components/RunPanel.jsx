@@ -104,7 +104,7 @@ export default function RunPanel({ progress, logs, error, sites = [] }) {
 
         <div className="log" ref={logRef} aria-live="polite" aria-label="Run log">
           {logs.length === 0
-            ? <span className="log-empty">No activity yet. Start a scrape or probe the sources.</span>
+            ? <span className="log-empty">No activity yet. Start a scrape, resume a saved run, or probe the sources.</span>
             : logs.map((l, i) => (
                 <div className={`line ${l.level}`} key={i}>
                   <span className="ts">{time(l.at)}</span>{'  '}{l.message}

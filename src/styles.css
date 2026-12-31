@@ -185,6 +185,19 @@ button.wide { width: 100%; }
 .source-run-meta .is-blocked { color: #a62728; }
 .source-run-meta .is-warn { color: #8a5a00; }
 
+.status-summary {
+  display: flex; flex-wrap: wrap; gap: 10px 18px;
+  font-size: 13px; color: var(--text-secondary);
+}
+.status-table td .meta { font-size: 12px; color: var(--text-secondary); margin-top: 2px; }
+.status-table td.num { width: auto; white-space: nowrap; }
+.source-limits {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 8px;
+  margin: 0 0 8px 28px;
+}
+.source-limits label { font-size: 11px; color: var(--text-secondary); margin: 0; }
+.source-limits input[type="number"] { margin-top: 2px; padding: 4px 6px; font-size: 13px; }
+
 .banner {
   display: flex; gap: 10px; align-items: flex-start;
   padding: 11px 13px; border-radius: var(--radius-sm);

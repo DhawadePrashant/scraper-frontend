@@ -14,16 +14,24 @@ async function req(path, options = {}) {
 
 export const api = {
   health:   () => req('/api/health'),
+  defaults: () => req('/api/defaults'),
   sites:    () => req('/api/sites'),
   cities:   () => req('/api/cities'),
   rawStats: () => req('/api/raw-stats'),
   runs:     () => req('/api/runs'),
+  status:   () => req('/api/status'),
+  sourceSettings: () => req('/api/source-settings'),
+  saveSourceSettings: (body) => req('/api/source-settings', { method: 'PUT', body: JSON.stringify(body) }),
+  review:   () => req('/api/review'),
+  rejected: () => req('/api/rejected'),
 
   scrape:  (config) => req('/api/scrape',  { method: 'POST', body: JSON.stringify(config) }),
+  resume:  ()       => req('/api/resume',  { method: 'POST' }),
   stop:    ()       => req('/api/stop',    { method: 'POST' }),
   rebuild: (config) => req('/api/rebuild', { method: 'POST', body: JSON.stringify(config) }),
 
   companies: (query) => req(`/api/companies?${new URLSearchParams(query)}`),
+  dbCompanies: (query) => req(`/api/db/companies?${new URLSearchParams(query)}`),
 
   exportUrl: (query, kind = 'csv') => `/api/export.${kind}?${new URLSearchParams(query)}`
 };

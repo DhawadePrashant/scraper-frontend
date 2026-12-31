@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, subscribe } from './api.js';
 import ScrapeForm from './components/ScrapeForm.jsx';
 import RunPanel from './components/RunPanel.jsx';
+import StatusPanel from './components/StatusPanel.jsx';
 import StatTiles from './components/StatTiles.jsx';
 import SourceBar from './components/SourceBar.jsx';
 import ResultsTable from './components/ResultsTable.jsx';
 import {
+  applyBackendDefaults,
   buildScrapePayload,
   hasStoredConfig,
   loadStoredConfig,
@@ -13,73 +15,181 @@ import {
   validateConfig
 } from './scrapeConfig.js';
 
+function facetList(value) {
+  if (Array.isArray(value)) return value;
+  if (value && typeof value === 'object') return Object.keys(value);
+  return [];
+}
+
+function normalizeDbCompanies(res) {
+  const rows = (res.rows || []).map((c, i) => ({
+    sr: ((Number(res.page) || 1) - 1) * (Number(res.size) || 50) + i + 1,
+    company_name: c.company_name || c.company || c.name || '',
+    entity_type: c.entity_type || 'company',
+    sources: Array.isArray(c.sources) ? c.sources.join(' | ') : (c.sources || c.source || ''),
+    cities: Array.isArray(c.cities) ? c.cities.join(' | ') : (c.cities || c.city || ''),
+    category: c.category || '',
+    times_seen: c.hits || c.times_seen || 1,
+    phone: c.phone || '',
+    website: c.website || '',
+    proof_url: c.proof_url || '',
+    source_url: c.source_url || '',
+    lead_status: c.lead_status || 'Active',
+    keyword_match: c.keyword_match
+  })).filter((r) => !r.lead_status || r.lead_status === 'Active');
+
+  const facets = res.facets || {};
+  const sources = facetList(facets.sources);
+  const bySource = Array.isArray(facets.bySource)
+    ? facets.bySource
+    : sources.map((source) => ({ source, count: facets.sources?.[source] || 0 }));
+
+  return {
+    total: res.total || rows.length,
+    matched: res.total || rows.length,
+    page: res.page,
+    size: res.size,
+    rows,
+    facets: {
+      sources,
+      cities: facetList(facets.cities),
+      byType: facets.byType || facets.entity_types || {},
+      bySource,
+      keywordMatched: facets.keywordMatched
+    }
+  };
+}
+
 export default function App() {
   const [sites, setSites] = useState([]);
   const [cities, setCities] = useState([]);
   const [config, setConfig] = useState(() => loadStoredConfig());
   const restoredRef = useRef(hasStoredConfig());
   const [hydrated, setHydrated] = useState(false);
+  const [sourceSettings, setSourceSettings] = useState([]);
 
   const [progress, setProgress] = useState(null);
+  const [runStatus, setRunStatus] = useState(null);
   const [logs, setLogs] = useState([]);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
   const [offline, setOffline] = useState(false);
 
-  const [query, setQuery] = useState({ page: 1, size: 50, search: '', source: 'all', city: 'all', entity_type: 'all', keyword_only: 'false' });
+  const [query, setQuery] = useState({
+    page: 1, size: 50, search: '', source: 'all', city: 'all',
+    entity_type: 'all', keyword_only: 'false', status: 'Active'
+  });
   const [data, setData] = useState(null);
   const [rawStats, setRawStats] = useState(null);
   const [loading, setLoading] = useState(false);
 
   const running = progress?.state === 'running' || progress?.state === 'stopping';
+  const statusLive = running || (runStatus?.sources || []).some((s) => s.status === 'Running');
   const unsubRef = useRef(null);
 
-  // Read in a ref so loadResults can check it without being rebuilt each tick.
   const runningRef = useRef(false);
   useEffect(() => { runningRef.current = running; }, [running]);
 
-  // Wait until the source list has loaded so a first visit does not persist an
-  // empty site selection and then skip the working-source default on reload.
   useEffect(() => { if (hydrated) saveStoredConfig(config); }, [config, hydrated]);
-
-  // Drop a stale start-scrape validation banner once the user edits settings.
   useEffect(() => { setError(null); }, [config]);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      setRunStatus(await api.status());
+    } catch {
+      /* status is optional on older backends */
+    }
+  }, []);
 
   /* --------------------------- initial load --------------------------- */
   useEffect(() => {
     (async () => {
       try {
-        const [s, c] = await Promise.all([api.sites(), api.cities()]);
+        const [s, c, d] = await Promise.all([
+          api.sites(),
+          api.cities(),
+          api.defaults().catch(() => null)
+        ]);
         setSites(s.sites);
         setCities(c.cities);
         const known = new Set(s.sites.map((x) => x.id));
+        const cityNames = c.cities.map((x) => x.name);
+        const backendDefaults = applyBackendDefaults(d?.defaults || s.defaults || {});
         setConfig((cfg) => {
           const kept = (cfg.sites || []).filter((id) => known.has(id));
-          // First visit: start with the sources that actually return data.
-          // A saved selection (including a deliberate Clear) is left alone.
-          if (restoredRef.current) return { ...cfg, sites: kept };
-          return { ...cfg, sites: s.sites.filter((x) => x.status === 'working').map((x) => x.id) };
+          const next = { ...cfg, ...(!restoredRef.current ? backendDefaults : {}) };
+          if (cfg.citiesSelectAll || !cfg.cities?.length) {
+            next.cities = cityNames;
+            next.citiesSelectAll = true;
+          } else {
+            next.cities = cfg.cities.filter((name) => cityNames.includes(name));
+          }
+          if (restoredRef.current) return { ...next, sites: kept.length ? kept : next.sites };
+          return { ...next, sites: s.sites.filter((x) => x.status === 'working').map((x) => x.id) };
         });
         setHydrated(true);
         setOffline(false);
+        api.sourceSettings().then((res) => setSourceSettings(res.sources || [])).catch(() => setSourceSettings([]));
+        loadStatus();
       } catch (e) {
         setOffline(true);
         setError(`Cannot reach the backend — start it with "npm start" in the backend folder. (${e.message})`);
       }
     })();
-  }, []);
+  }, [loadStatus]);
 
   /* ------------------------- results refresh ------------------------- */
   const loadResults = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await api.companies(query);
-      setData(res);
-      // /api/raw-stats rescans and re-filters the whole raw log, which takes a
-      // couple of seconds and blocks the server's event loop. While a scrape is
-      // running that would stall the browser work, and the tiles are reading
-      // live numbers off the progress stream anyway - so skip it until the run
-      // is over.
+      const status = query.status || 'Active';
+      if (status === 'Needs review' || status === 'Rejected') {
+        const res = status === 'Needs review' ? await api.review() : await api.rejected();
+        const rows = (res.rows || []).map((r, i) => ({
+          sr: i + 1,
+          company_name: r.name || r.company_name || r.company || '',
+          entity_type: r.entity_type || 'company',
+          sources: r.source || '',
+          cities: r.city || '',
+          category: r.category || '',
+          times_seen: 1,
+          phone: r.phone || '',
+          website: r.website || '',
+          proof_url: r.proof_url || r.source_url || '',
+          lead_status: status,
+          reason: r.reason || ''
+        }));
+        const search = (query.search || '').trim().toLowerCase();
+        const filtered = rows.filter((r) => !search || r.company_name.toLowerCase().includes(search));
+        const page = Number(query.page) || 1;
+        const size = Number(query.size) || 50;
+        const start = (page - 1) * size;
+        setData((prev) => ({
+          total: rows.length,
+          matched: filtered.length,
+          page,
+          size,
+          rows: filtered.slice(start, start + size),
+          facets: prev?.facets,
+          reviewRows: filtered
+        }));
+      } else {
+        const companyQuery = { ...query };
+        delete companyQuery.status;
+        // /api/companies treats "all" as no filter; /api/db/companies does not.
+        const dbQuery = { ...companyQuery };
+        for (const key of ['source', 'city', 'entity_type']) {
+          if (!dbQuery[key] || dbQuery[key] === 'all') delete dbQuery[key];
+        }
+        let res;
+        try {
+          // /api/db/companies returns proof_url and lead_status; /api/companies rows do not.
+          res = normalizeDbCompanies(await api.dbCompanies(dbQuery));
+        } catch {
+          res = await api.companies(companyQuery);
+        }
+        setData(res);
+      }
       if (!runningRef.current) {
         setRawStats(await api.rawStats().catch(() => null));
       }
@@ -90,14 +200,21 @@ export default function App() {
     }
   }, [query, offline]);
 
-  // Debounced so typing in the search box doesn't hammer the API.
   useEffect(() => {
     if (offline) return;
     const t = setTimeout(loadResults, query.search ? 250 : 0);
     return () => clearTimeout(t);
   }, [loadResults, offline, query.search]);
 
-  /* ---------------------------- live stream ---------------------------- */
+  /* ---------------------------- live status ---------------------------- */
+  useEffect(() => {
+    if (offline) return;
+    loadStatus();
+    const ms = statusLive ? 2000 : 8000;
+    const t = setInterval(loadStatus, ms);
+    return () => clearInterval(t);
+  }, [offline, statusLive, loadStatus]);
+
   const attachStream = useCallback(() => {
     unsubRef.current?.();
     unsubRef.current = subscribe(
@@ -112,15 +229,15 @@ export default function App() {
         if (e.type === 'error') setError(e.message);
         if (e.type === 'done') {
           loadResults();
+          loadStatus();
           unsubRef.current?.();
           unsubRef.current = null;
         }
       },
       () => { unsubRef.current = null; }
     );
-  }, [loadResults]);
+  }, [loadResults, loadStatus]);
 
-  // Reattach to a run already in flight (e.g. after a page refresh).
   useEffect(() => {
     if (offline) return;
     api.runs().then((r) => { if (r.activeId) attachStream(); }).catch(() => {});
@@ -142,6 +259,22 @@ export default function App() {
       const res = await api.scrape(payload);
       setProgress(res.progress);
       attachStream();
+      loadStatus();
+    } catch (e) {
+      setError(e.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resume = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      const res = await api.resume();
+      setProgress(res.progress);
+      attachStream();
+      loadStatus();
     } catch (e) {
       setError(e.message);
     } finally {
@@ -150,7 +283,21 @@ export default function App() {
   };
 
   const stop = async () => {
-    try { await api.stop(); } catch (e) { setError(e.message); }
+    try {
+      const res = await api.stop();
+      if (res?.progress) setProgress(res.progress);
+      loadStatus();
+    } catch (e) { setError(e.message); }
+  };
+
+  const saveSourceSetting = async (sourceId, patch) => {
+    setSourceSettings((rows) => rows.map((r) => r.sourceId === sourceId ? { ...r, ...patch } : r));
+    try {
+      const res = await api.saveSourceSettings({ sourceId, ...patch });
+      if (res?.sources) setSourceSettings(res.sources);
+    } catch (e) {
+      setError(e.message);
+    }
   };
 
   const doRebuild = async () => {
@@ -170,7 +317,6 @@ export default function App() {
     }
   };
 
-  /* ------------------------------- view ------------------------------- */
   return (
     <div className="app">
       <header className="topbar">
@@ -190,7 +336,11 @@ export default function App() {
               cities={cities}
               config={config}
               setConfig={setConfig}
+              sourceSettings={sourceSettings}
+              runStatus={runStatus}
+              onSaveSourceSetting={saveSourceSetting}
               onStart={start}
+              onResume={resume}
               onStop={stop}
               onRebuild={doRebuild}
               running={running}
@@ -211,12 +361,15 @@ export default function App() {
           )}
 
           <StatTiles
-            total={data?.total || 0}
+            total={runStatus?.totalUniqueCompanies ?? data?.total ?? 0}
             matched={data?.matched || 0}
             facets={data?.facets}
             rawStats={rawStats}
             progress={progress}
+            runStatus={runStatus}
           />
+
+          <StatusPanel status={runStatus} running={running} />
 
           <RunPanel progress={progress} logs={logs} error={error} sites={sites} />
 

@@ -8,7 +8,7 @@ const fmt = (n) => (n ?? 0).toLocaleString('en-IN');
  * shown live comes from the refine() pass the runner already does once per job,
  * so following along costs the scraper nothing.
  */
-export default function StatTiles({ total, matched, facets, rawStats, progress }) {
+export default function StatTiles({ total, matched, facets, rawStats, progress, runStatus }) {
   const live = progress?.state === 'running' || progress?.state === 'stopping';
   const byType = facets?.byType || {};
   const liveTypes = progress?.byType || null;
@@ -23,7 +23,7 @@ export default function StatTiles({ total, matched, facets, rawStats, progress }
   const tiles = [
     {
       label: 'Companies found',
-      value: live ? fmt(progress.unique) : fmt(total),
+      value: fmt(runStatus?.totalUniqueCompanies ?? (live ? progress.unique : total)),
       note: live
         ? LIVE_NOTE
         : (matched !== total ? `${fmt(matched)} match the current filters` : 'in the saved results'),
